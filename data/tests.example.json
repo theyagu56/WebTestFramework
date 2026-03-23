@@ -1,0 +1,41 @@
+[
+  {
+    "id": "example-login-test",
+    "name": "Login - Valid credentials",
+    "description": "Verifies that a user can log in with valid credentials",
+    "baseUrl": "http://localhost:3000",
+    "useGlobalSetup": false,
+    "steps": [
+      "Navigate to http://localhost:3000",
+      "Fill Email address with {{email}}",
+      "Fill Password with {{password}}",
+      "Click Sign in",
+      "Wait 3 seconds",
+      "Assert URL contains /dashboard",
+      "Assert Welcome is visible"
+    ],
+    "tags": ["smoke", "login"],
+    "status": "pending",
+    "lastRun": null,
+    "lastResult": null,
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "example-data-driven-test",
+    "name": "Data Driven - Example",
+    "description": "Shows how to run the same test steps across multiple data rows from a CSV",
+    "baseUrl": "http://localhost:3000",
+    "useGlobalSetup": true,
+    "steps": [
+      "Navigate to /settings",
+      "Select {Region} from RegionDropdown",
+      "Assert {ExpectedLabel} is visible"
+    ],
+    "tags": ["data-driven", "example"],
+    "testData": "Region,ExpectedLabel\nUS,United States\nEU,Europe\nAP,Asia Pacific",
+    "status": "pending",
+    "lastRun": null,
+    "lastResult": null,
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  }
+]

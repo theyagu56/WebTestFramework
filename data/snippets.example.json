@@ -1,0 +1,30 @@
+[
+  {
+    "id": "snippet-login",
+    "name": "Login",
+    "description": "Navigate to the app and sign in using credentials from environment variables",
+    "steps": [
+      "Navigate to {{baseUrl}}",
+      "Fill Email address with {{email}}",
+      "Fill Password with {{password}}",
+      "Click Sign in",
+      "Wait 2 seconds",
+      "Click Continue if exists",
+      "Wait 3 seconds",
+      "Assert URL contains /dashboard"
+    ],
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "snippet-logout",
+    "name": "Logout",
+    "description": "Sign out of the application",
+    "steps": [
+      "Click .user-menu",
+      "Wait 1 second",
+      "Click Sign out",
+      "Wait 2 seconds"
+    ],
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  }
+]

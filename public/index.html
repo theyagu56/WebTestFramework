@@ -1,0 +1,1846 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Test Framework</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧪</text></svg>"/>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    body { background: #0f172a; color: #f1f5f9; font-family: 'Segoe UI', sans-serif; margin: 0; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #1e293b; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    .log-entry { border-left: 3px solid transparent; }
+    .log-info    { border-color: #64748b; }
+    .log-success { border-color: #22c55e; background: rgba(34,197,94,0.05); }
+    .log-error   { border-color: #ef4444; background: rgba(239,68,68,0.07); }
+    .log-warning { border-color: #f59e0b; background: rgba(245,158,11,0.05); }
+    .log-running { border-color: #818cf8; background: rgba(129,140,248,0.05); }
+    @keyframes pulse-dot { 0%,100%{opacity:1} 50%{opacity:.3} }
+    .pulse { animation: pulse-dot 1.2s infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 1s linear infinite; }
+    textarea { resize: vertical; }
+    .step-chip { display: inline-block; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ─── Iteration Results Grid ───────────────────────────────────────────────────
+// Shows live per-row pass/fail status during / after a data-driven test run.
+function IterationResultsGrid({ results, isRunning }) {
+  if (!results || results.length === 0) return null;
+
+  const total        = results[0]?.total || results.length;
+  const done         = results.length;
+  const passed       = results.filter(r => r.passed).length;
+  const failed       = results.filter(r => !r.passed).length;
+  const retriedPass  = results.filter(r => r.retriedPassed).length;
+  const retriedFail  = results.filter(r => r.retried && !r.passed).length;
+  const pending      = total - done;
+
+  // Column names come from the first row that has dataRow
+  const colNames = Object.keys(results.find(r => r.dataRow) ?.dataRow || {});
+
+  return (
+    <div className="border-b border-slate-700 bg-slate-800 shrink-0">
+      {/* Summary bar */}
+      <div className="flex items-center gap-3 px-4 py-2 text-xs border-b border-slate-700">
+        <span className="font-semibold text-slate-300">📊 Data Rows</span>
+        <span className="text-green-400">✅ {passed} passed</span>
+        {retriedPass > 0 && <span className="text-yellow-400">🔁 {retriedPass} via retry</span>}
+        {failed > 0 && <span className="text-red-400">❌ {failed} failed</span>}
+        {retriedFail > 0 && <span className="text-orange-400">🔁❌ {retriedFail} retried&amp;failed</span>}
+        {pending > 0 && isRunning && <span className="text-slate-500">⏳ {pending} pending</span>}
+        <span className="text-slate-500 ml-auto">{done}/{total} complete</span>
+      </div>
+
+      {/* Results table */}
+      <div className="overflow-x-auto max-h-40 overflow-y-auto">
+        <table className="w-full text-xs border-collapse">
+          <thead className="sticky top-0 bg-slate-800 z-10">
+            <tr>
+              <th className="px-3 py-1.5 text-left text-slate-500 font-medium border-b border-slate-700 w-14">Row</th>
+              {colNames.map(c => (
+                <th key={c} className="px-3 py-1.5 text-left text-indigo-400 font-medium border-b border-slate-700">{c}</th>
+              ))}
+              <th className="px-3 py-1.5 text-left text-slate-500 font-medium border-b border-slate-700 w-28">Status</th>
+              <th className="px-3 py-1.5 text-left text-slate-500 font-medium border-b border-slate-700">Error</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map(r => (
+              <tr key={r.iteration} className={`border-b border-slate-700/50 ${r.passed ? 'hover:bg-green-900/10' : 'hover:bg-red-900/10'}`}>
+                <td className="px-3 py-1.5 text-slate-400 font-mono">{r.iteration}</td>
+                {colNames.map(c => (
+                  <td key={c} className="px-3 py-1.5 text-slate-300 font-mono">{r.dataRow?.[c] ?? '—'}</td>
+                ))}
+                <td className="px-3 py-1.5">
+                  {r.retriedPassed
+                    ? <span className="text-yellow-400 font-semibold">🔁✅ Retried</span>
+                    : r.passed
+                      ? <span className="text-green-400 font-semibold">✅ Passed</span>
+                      : r.retried
+                        ? <span className="text-orange-400 font-semibold">🔁❌ Retried</span>
+                        : <span className="text-red-400 font-semibold">❌ Failed</span>}
+                </td>
+                <td className="px-3 py-1.5 text-red-400 text-xs max-w-xs truncate" title={r.error || ''}>
+                  {r.error || ''}
+                </td>
+              </tr>
+            ))}
+            {/* Pending rows shown as placeholders while test is running */}
+            {isRunning && Array.from({ length: pending }).map((_, i) => (
+              <tr key={`pending-${i}`} className="border-b border-slate-700/30">
+                <td className="px-3 py-1.5 text-slate-600 font-mono">{done + i + 1}</td>
+                {colNames.map(c => <td key={c} className="px-3 py-1.5 text-slate-700">—</td>)}
+                <td className="px-3 py-1.5 text-slate-600">⏳ pending</td>
+                <td></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ─── Snippet Editor Component ────────────────────────────────────────────────
+function SnippetsPanel() {
+  const [snippets, setSnippets] = React.useState([]);
+  const [editing,  setEditing]  = React.useState(null); // null | 'new' | snippetId
+  const [form,     setForm]     = React.useState({ name: '', description: '', steps: '' });
+  const [toast,    setToast]    = React.useState(null);
+  const [isDirty,  setIsDirty]  = React.useState(false);
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 3000); };
+
+  React.useEffect(() => {
+    api.get('/api/snippets').then(setSnippets).catch(() => {});
+  }, []);
+
+  const inputCls = "w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500";
+  const labelCls = "block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5";
+
+  const openNew = () => {
+    if (isDirty && !window.confirm('You have unsaved changes in this snippet. Discard them?')) return;
+    setForm({ name: '', description: '', steps: '' });
+    setEditing('new');
+    setIsDirty(false);
+  };
+
+  const openEdit = (s) => {
+    if (isDirty && editing !== s.id && !window.confirm('You have unsaved changes in this snippet. Discard them?')) return;
+    setForm({ name: s.name, description: s.description || '', steps: (s.steps || []).join('\n') });
+    setEditing(s.id);
+    setIsDirty(false);
+  };
+
+  const setField = (field, val) => {
+    setForm(f => ({ ...f, [field]: val }));
+    setIsDirty(true);
+  };
+
+  const handleSave = async () => {
+    if (!form.name.trim()) { showToast('⚠️ Name is required'); return; }
+    const data = {
+      name: form.name.trim(),
+      description: form.description.trim(),
+      steps: form.steps.split('\n').map(s => s.trim()).filter(Boolean),
+    };
+    if (editing === 'new') {
+      const created = await api.post('/api/snippets', data);
+      setSnippets(prev => [...prev, created]);
+      showToast('✅ Snippet created');
+    } else {
+      const updated = await api.put(`/api/snippets/${editing}`, data);
+      setSnippets(prev => prev.map(s => s.id === editing ? updated : s));
+      showToast('💾 Snippet saved');
+    }
+    setIsDirty(false);
+    setEditing(null);
+  };
+
+  const handleCancel = () => {
+    if (isDirty && !window.confirm('You have unsaved changes. Discard them?')) return;
+    setEditing(null);
+    setIsDirty(false);
+  };
+
+  const handleDelete = async (id) => {
+    await api.delete(`/api/snippets/${id}`);
+    setSnippets(prev => prev.filter(s => s.id !== id));
+    if (editing === id) { setEditing(null); setIsDirty(false); }
+    showToast('🗑️ Snippet deleted');
+  };
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {/* Left: snippet list */}
+      <div className="w-64 border-r border-slate-700 flex flex-col shrink-0">
+        <div className="p-3 border-b border-slate-700">
+          <button
+            onClick={openNew}
+            className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-semibold text-white transition-colors"
+          >✚ New Snippet</button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {snippets.length === 0 && (
+            <p className="text-slate-600 text-xs text-center pt-8">No snippets yet</p>
+          )}
+          {snippets.map(s => (
+            <div
+              key={s.id}
+              onClick={() => openEdit(s)}
+              className={`p-3 rounded-lg cursor-pointer border transition-colors ${
+                editing === s.id
+                  ? 'border-indigo-500 bg-indigo-900/30'
+                  : 'border-transparent hover:border-slate-600 hover:bg-slate-800'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-1">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white truncate">{s.name}</p>
+                  <p className="text-xs text-indigo-400 font-mono mt-0.5">##{ s.name }</p>
+                  {s.description && <p className="text-xs text-slate-500 mt-1 truncate">{s.description}</p>}
+                  <p className="text-xs text-slate-600 mt-1">{(s.steps||[]).length} steps</p>
+                </div>
+                <button
+                  onClick={(e) => { e.stopPropagation(); handleDelete(s.id); }}
+                  className="text-slate-600 hover:text-red-400 text-xs p-1 shrink-0"
+                  title="Delete"
+                >✕</button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="p-3 border-t border-slate-700 text-xs text-slate-500 leading-relaxed">
+          Use <span className="font-mono text-indigo-400 bg-slate-800 px-1 rounded">##Name</span> in any test step to insert a snippet at run time.
+        </div>
+      </div>
+
+      {/* Right: editor */}
+      <div className="flex-1 overflow-y-auto p-5">
+        {toast && (
+          <div className="fixed top-4 right-4 z-50 bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white shadow-xl">
+            {toast}
+          </div>
+        )}
+        {!editing ? (
+          <div className="flex flex-col items-center justify-center h-full text-slate-600 gap-3">
+            <p className="text-4xl">📦</p>
+            <p className="text-sm">Select a snippet to edit, or create a new one.</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 max-w-2xl">
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              {editing === 'new' ? '✚ New Snippet' : `Edit: ${form.name}`}
+              {isDirty && <span className="text-xs font-normal text-yellow-400 bg-yellow-900/40 border border-yellow-700 px-2 py-0.5 rounded-full">● unsaved</span>}
+            </h2>
+
+            <div>
+              <label className={labelCls}>Snippet Name * <span className="normal-case font-normal text-slate-500 tracking-normal">(used as ##Name in test steps)</span></label>
+              <input
+                className={inputCls}
+                placeholder="e.g. Login"
+                value={form.name}
+                onChange={e => setField('name', e.target.value)}
+              />
+              {form.name && (
+                <p className="text-xs text-indigo-400 mt-1 font-mono">→ insert as: ##{form.name}</p>
+              )}
+            </div>
+
+            <div>
+              <label className={labelCls}>Description</label>
+              <input
+                className={inputCls}
+                placeholder="What does this snippet do?"
+                value={form.description}
+                onChange={e => setField('description', e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className={labelCls}>
+                Steps — one per line
+                <span className="ml-2 text-slate-500 normal-case tracking-normal font-normal">
+                  (supports ##OtherSnippet nesting)
+                </span>
+              </label>
+              <textarea
+                className={`${inputCls} font-mono text-xs leading-relaxed`}
+                rows={14}
+                placeholder={"Fill Email address with user@example.com\nFill Password with Secret123\nClick Sign in\nWait 2 seconds\nAssert URL contains /dashboard"}
+                value={form.steps}
+                onChange={e => setField('steps', e.target.value)}
+              />
+              <p className="text-xs text-slate-600 mt-1">
+                Any standard test command works here. You can also nest snippets with ##OtherSnippet.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                onClick={handleSave}
+                className={`px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors ${isDirty ? 'bg-yellow-600 hover:bg-yellow-500 ring-2 ring-yellow-400' : 'bg-indigo-600 hover:bg-indigo-500'}`}
+              >
+                {isDirty ? '⚠️ ' : ''}{editing === 'new' ? '✚ Create Snippet' : '💾 Save Changes'}
+              </button>
+              <button
+                onClick={handleCancel}
+                className="px-5 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm text-slate-300 transition-colors"
+              >
+                Cancel
+              </button>
+              {isDirty && (
+                <span className="text-xs text-yellow-400 font-medium animate-pulse">● Unsaved changes</span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const STATUS_COLORS = {
+  pending:  { bg: 'bg-slate-700',  text: 'text-slate-300',  dot: 'bg-slate-400'  },
+  running:  { bg: 'bg-indigo-900', text: 'text-indigo-200', dot: 'bg-indigo-400' },
+  passed:   { bg: 'bg-green-900',  text: 'text-green-200',  dot: 'bg-green-400'  },
+  failed:   { bg: 'bg-red-900',    text: 'text-red-200',    dot: 'bg-red-400'    },
+};
+const STATUS_ICONS = { pending: '○', running: '◉', passed: '✅', failed: '❌' };
+
+const EXAMPLE_STEPS = [
+  "Navigate to http://localhost:3000",
+  "Click Login button",
+  "Fill username with admin@test.com",
+  "Fill password with Admin@123",
+  "Click Submit",
+  "Assert Dashboard is visible",
+  "Verify URL contains /dashboard",
+];
+
+// ─── API ──────────────────────────────────────────────────────────────────────
+const api = {
+  get:    (url)       => fetch(url).then(r => r.json()),
+  post:   (url, data) => fetch(url, { method: 'POST',   headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }).then(r => r.json()),
+  put:    (url, data) => fetch(url, { method: 'PUT',    headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }).then(r => r.json()),
+  delete: (url)       => fetch(url, { method: 'DELETE' }).then(r => r.json()),
+};
+
+// ─── Badge ────────────────────────────────────────────────────────────────────
+function Badge({ status }) {
+  const c = STATUS_COLORS[status] || STATUS_COLORS.pending;
+  const isRunning = status === 'running';
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${c.bg} ${c.text}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${c.dot} ${isRunning ? 'pulse' : ''}`}/>
+      {status}
+    </span>
+  );
+}
+
+// ─── Stats Bar ────────────────────────────────────────────────────────────────
+function StatsBar({ tests }) {
+  const total   = tests.length;
+  const passed  = tests.filter(t => t.status === 'passed').length;
+  const failed  = tests.filter(t => t.status === 'failed').length;
+  const running = tests.filter(t => t.status === 'running').length;
+  const pending = tests.filter(t => t.status === 'pending').length;
+  const pct = total > 0 ? Math.round((passed / total) * 100) : 0;
+
+  return (
+    <div className="flex items-center gap-4 px-4 py-2 bg-slate-800 border-b border-slate-700 text-sm flex-wrap">
+      <div className="flex items-center gap-1.5 font-bold text-indigo-400">
+        <span>🧪</span><span>Web Test Automation</span>
+      </div>
+      <div className="flex gap-3 ml-2">
+        <span className="text-slate-400">Total: <b className="text-white">{total}</b></span>
+        <span className="text-green-400">✅ {passed}</span>
+        <span className="text-red-400">❌ {failed}</span>
+        {running > 0 && <span className="text-indigo-400 pulse">◉ {running} running</span>}
+        <span className="text-slate-500">○ {pending}</span>
+      </div>
+      {total > 0 && (
+        <div className="flex items-center gap-2 ml-auto">
+          <div className="w-32 h-2 bg-slate-700 rounded-full overflow-hidden">
+            <div className="h-full bg-green-500 rounded-full transition-all" style={{width: `${pct}%`}}/>
+          </div>
+          <span className="text-slate-400 text-xs">{pct}% pass</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Test Card (Sidebar) ──────────────────────────────────────────────────────
+function TestCard({ test, selected, onClick, onRun, onDelete, isRunning }) {
+  const s = STATUS_COLORS[test.status] || STATUS_COLORS.pending;
+  const dur = test.lastResult?.duration;
+  return (
+    <div
+      onClick={onClick}
+      className={`p-3 rounded-lg cursor-pointer border transition-all mb-2 ${
+        selected
+          ? 'border-indigo-500 bg-indigo-950'
+          : 'border-slate-700 bg-slate-800 hover:border-slate-500'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span>{STATUS_ICONS[test.status] || '○'}</span>
+            <span className="font-medium text-sm truncate">{test.name}</span>
+          </div>
+          {test.description && (
+            <p className="text-xs text-slate-500 mt-0.5 truncate">{test.description}</p>
+          )}
+          <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+            <Badge status={test.status}/>
+            <span className="text-xs text-slate-600">{test.steps.length} steps</span>
+            {dur && <span className="text-xs text-slate-600">{dur}ms</span>}
+          </div>
+        </div>
+        <div className="flex gap-1 shrink-0">
+          <button
+            onClick={e => { e.stopPropagation(); onRun(test.id); }}
+            disabled={isRunning}
+            title="Run this test"
+            className="p-1.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs"
+          >▶</button>
+          <button
+            onClick={e => { e.stopPropagation(); if(confirm(`Delete "${test.name}"?`)) onDelete(test.id); }}
+            title="Delete"
+            className="p-1.5 rounded bg-slate-700 hover:bg-red-700 text-slate-400 hover:text-white text-xs"
+          >✕</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Test Editor ──────────────────────────────────────────────────────────────
+// ─── Test Data Grid Editor ────────────────────────────────────────────────────
+// Converts between CSV string and an editable spreadsheet-like table.
+// Supports paste from Excel / Google Sheets (tab-separated).
+
+function csvToGrid(csv) {
+  if (!csv || !csv.trim()) return { headers: ['Column1'], rows: [[''], ['']] };
+  const lines = csv.trim().split('\n').map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return { headers: ['Column1'], rows: [['']] };
+  const headers = lines[0].split(',').map(h => h.trim());
+  const rows = lines.slice(1).map(l => {
+    const vals = l.split(',').map(v => v.trim());
+    while (vals.length < headers.length) vals.push('');
+    return vals.slice(0, headers.length);
+  });
+  return { headers, rows: rows.length > 0 ? rows : [[...headers.map(() => '')]] };
+}
+
+function gridToCsv({ headers, rows }) {
+  if (headers.every(h => !h.trim()) && rows.every(r => r.every(c => !c.trim()))) return '';
+  const lines = [headers.join(',')];
+  rows.forEach(r => lines.push(r.join(',')));
+  return lines.join('\n');
+}
+
+function TestDataEditor({ value, onChange, onSaveData, canSave }) {
+  const [grid, setGrid]       = React.useState(() => csvToGrid(value));
+  const [mode, setMode]       = React.useState('grid'); // 'grid' | 'csv'
+  const [csvText, setCsvText] = React.useState(value || '');
+  const [savedData, setSavedData] = React.useState(false);
+  const [isDirty,   setIsDirty]   = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
+  const [importMsg, setImportMsg] = React.useState(null); // {type:'ok'|'err', text}
+  const fileInputRef = React.useRef(null);
+
+  const flashData = () => { setSavedData(true); setTimeout(() => setSavedData(false), 2000); };
+
+  // Sync external value → grid (e.g. when test changes) — also reset dirty
+  React.useEffect(() => {
+    setGrid(csvToGrid(value));
+    setCsvText(value || '');
+    setIsDirty(false);
+  }, [value]);
+
+  const pushGrid = (g) => { setGrid(g); onChange(gridToCsv(g)); setIsDirty(true); };
+  const pushCsv  = (t) => { setCsvText(t); setGrid(csvToGrid(t)); onChange(t); setIsDirty(true); };
+
+  // ── Download template (current headers or default) ──────────────────────────
+  const handleDownloadTemplate = () => {
+    // Build column list from current headers, or use defaults
+    const cols = grid.headers.filter(h => h.trim()).length > 0
+      ? grid.headers.filter(h => h.trim())
+      : ['Store', 'Currency', 'Location'];
+
+    // Generate xlsx entirely in the browser using SheetJS (already loaded)
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      cols,                          // header row (bold hint for user)
+      cols.map(() => ''),            // empty row 1 — user fills these
+      cols.map(() => ''),            // empty row 2
+      cols.map(() => ''),            // empty row 3
+    ]);
+    // Set column widths
+    ws['!cols'] = cols.map(() => ({ wch: 22 }));
+    XLSX.utils.book_append_sheet(wb, ws, 'Test Data');
+
+    // Trigger browser download — XLSX.writeFile handles MIME type correctly
+    XLSX.writeFile(wb, 'test-data-template.xlsx');
+  };
+
+  // ── Parse uploaded xlsx / csv file ──────────────────────────────────────────
+  const handleFileChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setImporting(true);
+    setImportMsg(null);
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        let headers, rows;
+
+        if (file.name.endsWith('.csv')) {
+          // Plain CSV
+          const text = new TextDecoder().decode(evt.target.result);
+          const parsed = csvToGrid(text);
+          headers = parsed.headers;
+          rows    = parsed.rows;
+        } else {
+          // Excel (xlsx / xls)
+          const data = new Uint8Array(evt.target.result);
+          const wb   = XLSX.read(data, { type: 'array' });
+          const ws   = wb.Sheets[wb.SheetNames[0]];
+          const raw  = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+          if (!raw || raw.length === 0) throw new Error('Sheet is empty');
+          headers = raw[0].map(h => String(h).trim());
+          rows    = raw.slice(1)
+            .filter(r => r.some(c => String(c).trim()))      // skip blank rows
+            .map(r => headers.map((_, ci) => String(r[ci] !== undefined ? r[ci] : '').trim()));
+          if (rows.length === 0) rows = [headers.map(() => '')];
+        }
+
+        const g = { headers, rows };
+        pushGrid(g);
+        setCsvText(gridToCsv(g));
+        setImportMsg({ type: 'ok', text: `✅ Imported ${rows.length} row${rows.length !== 1 ? 's' : ''} × ${headers.length} column${headers.length !== 1 ? 's' : ''} from ${file.name}` });
+      } catch (err) {
+        setImportMsg({ type: 'err', text: `❌ Failed to read file: ${err.message}` });
+      } finally {
+        setImporting(false);
+        e.target.value = ''; // reset input so same file can be re-uploaded
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  // ── grid mutations ──────────────────────────────────────────────────────────
+  const setHeader = (ci, val) => {
+    const g = { ...grid, headers: grid.headers.map((h, i) => i === ci ? val : h) };
+    pushGrid(g);
+  };
+  const setCell = (ri, ci, val) => {
+    const rows = grid.rows.map((r, i) => i === ri ? r.map((c, j) => j === ci ? val : c) : r);
+    pushGrid({ ...grid, rows });
+  };
+  const addRow = () => pushGrid({ ...grid, rows: [...grid.rows, grid.headers.map(() => '')] });
+  const delRow = (ri) => {
+    if (grid.rows.length <= 1) return;
+    pushGrid({ ...grid, rows: grid.rows.filter((_, i) => i !== ri) });
+  };
+  const addCol = () => {
+    const name = `Column${grid.headers.length + 1}`;
+    pushGrid({ headers: [...grid.headers, name], rows: grid.rows.map(r => [...r, '']) });
+  };
+  const delCol = (ci) => {
+    if (grid.headers.length <= 1) return;
+    pushGrid({
+      headers: grid.headers.filter((_, i) => i !== ci),
+      rows: grid.rows.map(r => r.filter((_, i) => i !== ci)),
+    });
+  };
+
+  // ── paste from Excel (tab-separated) ───────────────────────────────────────
+  const handlePaste = (e) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!text.includes('\t')) return; // not Excel format — let default paste happen
+    e.preventDefault();
+    const lines = text.trim().split('\n').map(l => l.split('\t').map(c => c.trim()));
+    if (lines.length === 0) return;
+    const headers = lines[0];
+    const rows    = lines.slice(1).length > 0 ? lines.slice(1) : [headers.map(() => '')];
+    const g = { headers, rows };
+    pushGrid(g);
+    setCsvText(gridToCsv(g));
+  };
+
+  const rowCount = grid.rows.length;
+  const colCount = grid.headers.length;
+  const hasData  = rowCount > 0 && grid.headers.some(h => h.trim());
+
+  const cellCls = "bg-slate-700 border border-slate-600 text-white text-xs px-2 py-1.5 focus:outline-none focus:border-indigo-500 focus:bg-slate-600 w-full min-w-0";
+
+  return (
+    <div className="bg-slate-800 border border-slate-700 rounded-lg p-4">
+      {/* Header row */}
+      <div className="flex items-center justify-between mb-3">
+        <div>
+          <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+            📊 Test Data
+            <span className="normal-case font-normal text-slate-500 tracking-normal ml-1">— data-driven testing (optional)</span>
+          </p>
+          {hasData && (
+            <p className="text-xs text-indigo-400 mt-0.5">
+              {rowCount} row{rowCount !== 1 ? 's' : ''} × {colCount} column{colCount !== 1 ? 's' : ''} → {rowCount} iteration{rowCount !== 1 ? 's' : ''}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {/* Grid / CSV view toggle */}
+          <button onClick={() => setMode('grid')}
+            className={`px-2 py-1 rounded text-xs transition-colors ${mode==='grid' ? 'bg-indigo-600 text-white' : 'bg-slate-700 text-slate-400 hover:text-white'}`}>
+            Grid
+          </button>
+          <button onClick={() => { setCsvText(gridToCsv(grid)); setMode('csv'); }}
+            className={`px-2 py-1 rounded text-xs transition-colors ${mode==='csv' ? 'bg-indigo-600 text-white' : 'bg-slate-700 text-slate-400 hover:text-white'}`}>
+            CSV
+          </button>
+          {/* Independent Save Data button — only shown when editing an existing test */}
+          {canSave && onSaveData && (
+            <>
+              <button
+                onClick={() => { onSaveData(mode === 'csv' ? csvText : gridToCsv(grid)); flashData(); setIsDirty(false); }}
+                className={`ml-1 px-2.5 py-1 text-white text-xs rounded font-semibold transition-colors ${isDirty ? 'bg-yellow-600 hover:bg-yellow-500 ring-1 ring-yellow-400' : 'bg-green-700 hover:bg-green-600'}`}>
+                {savedData ? '✅ Saved!' : isDirty ? '⚠️ Save Data' : '💾 Save Data'}
+              </button>
+              {isDirty && !savedData && (
+                <span className="text-xs text-yellow-400 font-medium animate-pulse">● unsaved</span>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {mode === 'csv' ? (
+        /* ── Raw CSV textarea ── */
+        <div>
+          <textarea
+            className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            rows={6}
+            placeholder={"Store,Currency,Location\nAMRS,European Euro,Dallas\nEMEA,US Dollar,London"}
+            value={csvText}
+            onChange={e => pushCsv(e.target.value)}
+          />
+          <p className="text-xs text-slate-500 mt-1">Paste CSV or switch to Grid for a spreadsheet view.</p>
+        </div>
+      ) : (
+        /* ── Grid editor ── */
+        <div>
+          {/* Upload / Download toolbar */}
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            {/* Hidden file input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              style={{ display: 'none' }}
+              onChange={handleFileChange}
+            />
+            <button
+              onClick={() => fileInputRef.current && fileInputRef.current.click()}
+              disabled={importing}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 border border-slate-600 text-white text-xs rounded-lg font-medium transition-colors disabled:opacity-50"
+            >
+              {importing ? '⏳ Reading…' : '📂 Upload Excel / CSV'}
+            </button>
+            <button
+              onClick={handleDownloadTemplate}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 border border-slate-600 text-white text-xs rounded-lg font-medium transition-colors"
+              title="Downloads an Excel file pre-filled with your current column headers"
+            >
+              📥 Download Template
+            </button>
+            <span className="text-xs text-slate-600">or paste from Excel/Sheets anywhere below</span>
+          </div>
+
+          {/* Import result message */}
+          {importMsg && (
+            <div className={`mb-2 px-3 py-1.5 rounded text-xs font-medium ${importMsg.type === 'ok' ? 'bg-green-900/40 text-green-300 border border-green-700' : 'bg-red-900/40 text-red-300 border border-red-700'}`}>
+              {importMsg.text}
+            </div>
+          )}
+          <div className="overflow-x-auto rounded border border-slate-600" onPaste={handlePaste}>
+            <table className="border-collapse text-xs w-full">
+              <thead>
+                <tr className="bg-slate-900">
+                  <th className="border border-slate-600 px-1 py-1 text-slate-600 text-center w-7 text-xs">#</th>
+                  {grid.headers.map((h, ci) => (
+                    <th key={ci} className="border border-slate-600 p-0 min-w-28">
+                      <div className="flex items-center">
+                        <input
+                          className="bg-slate-900 text-indigo-300 font-semibold px-2 py-1.5 text-xs focus:outline-none focus:bg-slate-800 w-full"
+                          value={h}
+                          placeholder={`Column${ci+1}`}
+                          onChange={e => setHeader(ci, e.target.value)}
+                        />
+                        {grid.headers.length > 1 && (
+                          <button onClick={() => delCol(ci)}
+                            className="px-1.5 text-slate-600 hover:text-red-400 shrink-0" title="Remove column">✕</button>
+                        )}
+                      </div>
+                    </th>
+                  ))}
+                  <th className="border border-slate-600 w-8">
+                    <button onClick={addCol} title="Add column"
+                      className="w-full h-full py-1.5 text-slate-500 hover:text-indigo-400 text-base">+</button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {grid.rows.map((row, ri) => (
+                  <tr key={ri} className="hover:bg-slate-750">
+                    <td className="border border-slate-600 text-center text-slate-600 text-xs px-1">{ri + 1}</td>
+                    {row.map((cell, ci) => (
+                      <td key={ci} className="border border-slate-600 p-0">
+                        <input
+                          className={cellCls}
+                          value={cell}
+                          placeholder="—"
+                          onChange={e => setCell(ri, ci, e.target.value)}
+                        />
+                      </td>
+                    ))}
+                    <td className="border border-slate-600 text-center">
+                      <button onClick={() => delRow(ri)} disabled={grid.rows.length <= 1}
+                        className="px-2 py-1 text-slate-600 hover:text-red-400 disabled:opacity-30 text-xs">✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Add row button */}
+          <button onClick={addRow}
+            className="mt-2 w-full py-1.5 border border-dashed border-slate-600 hover:border-indigo-500 text-slate-500 hover:text-indigo-400 rounded text-xs transition-colors">
+            + Add Row
+          </button>
+
+          {/* Placeholder hint */}
+          {hasData && (
+            <div className="mt-3 p-2 bg-slate-900 rounded text-xs text-slate-500">
+              In your steps, reference columns as{' '}
+              {grid.headers.filter(h => h.trim()).map(h => (
+                <code key={h} className="text-indigo-400 bg-slate-800 px-1 rounded mx-0.5">{'{' + h + '}'}</code>
+              ))}
+              {' '}— e.g. <code className="text-indigo-400 bg-slate-800 px-1 rounded">Choose {'{' + (grid.headers[0]||'Store') + '}'} from Stores</code>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TestEditor({ test, config, onSave, onRun, isRunning, onDirtyChange }) {
+  const [form, setForm] = useState({
+    name: '',
+    description: '',
+    baseUrl: config?.baseUrl || '',
+    useGlobalSetup: true,
+    steps: '',
+    tags: '',
+    testData: '',
+  });
+  const [snippets,  setSnippets]  = useState([]);
+  const [isDirty,   setIsDirty]   = useState(false);
+  const stepsRef = useRef(null);
+
+  useEffect(() => {
+    api.get('/api/snippets').then(setSnippets).catch(() => {});
+  }, []);
+
+  const insertSnippet = (name) => {
+    const tag = `##${name}`;
+    const ta = stepsRef.current;
+    if (ta) {
+      const start = ta.selectionStart;
+      const before = form.steps.slice(0, start);
+      const after  = form.steps.slice(start);
+      const needsNewline = before.length > 0 && !before.endsWith('\n');
+      const newVal = before + (needsNewline ? '\n' : '') + tag + '\n' + after;
+      setForm(f => ({ ...f, steps: newVal }));
+      setTimeout(() => {
+        const pos = before.length + (needsNewline ? 1 : 0) + tag.length + 1;
+        ta.setSelectionRange(pos, pos);
+        ta.focus();
+      }, 0);
+    } else {
+      setForm(f => ({ ...f, steps: f.steps + (f.steps.endsWith('\n') || !f.steps ? '' : '\n') + tag + '\n' }));
+    }
+  };
+
+  useEffect(() => {
+    if (test) {
+      setForm({
+        name: test.name || '',
+        description: test.description || '',
+        baseUrl: test.baseUrl || config?.baseUrl || '',
+        useGlobalSetup: test.useGlobalSetup !== false,
+        steps: (test.steps || []).join('\n'),
+        tags: (test.tags || []).join(', '),
+        testData: test.testData || '',
+      });
+    } else {
+      setForm(f => ({ ...f, baseUrl: config?.baseUrl || '', testData: '' }));
+    }
+    // Reset dirty flag whenever a new test is loaded
+    setIsDirty(false);
+    if (onDirtyChange) onDirtyChange(false);
+  }, [test, config]);
+
+  // Notify parent whenever dirty state changes
+  useEffect(() => {
+    if (onDirtyChange) onDirtyChange(isDirty);
+  }, [isDirty]);
+
+  const set = (k, v) => {
+    setForm(f => ({ ...f, [k]: v }));
+    setIsDirty(true);
+  };
+
+  const getFormData = () => ({
+    ...form,
+    steps: form.steps.split('\n').map(s => s.trim()).filter(Boolean),
+    tags: form.tags.split(',').map(s => s.trim()).filter(Boolean),
+  });
+
+  const handleSave = () => {
+    onSave(getFormData());
+    setIsDirty(false);
+    if (onDirtyChange) onDirtyChange(false);
+  };
+
+  // Save first, THEN run — so the test runner always uses the latest steps
+  const handleSaveAndRun = async () => {
+    await onSave(getFormData());
+    setIsDirty(false);
+    if (onDirtyChange) onDirtyChange(false);
+    if (test) onRun(test.id);
+  };
+
+  const inputCls = "w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500";
+  const labelCls = "block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5";
+
+  return (
+    <div className="p-5 flex flex-col gap-4 max-w-3xl">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-bold text-white flex items-center gap-2">
+          {test ? `Edit: ${test.name}` : '✚ New Test Case'}
+          {isDirty && <span className="text-xs font-normal text-yellow-400 bg-yellow-900/40 border border-yellow-700 px-2 py-0.5 rounded-full">● unsaved</span>}
+        </h2>
+        {test && (
+          <button
+            onClick={handleSaveAndRun}
+            disabled={isRunning}
+            className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 disabled:opacity-40 rounded-lg text-sm font-semibold text-white transition-colors"
+          >
+            {isRunning ? <span className="spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full"/> : '▶'}
+            {isRunning ? 'Running…' : 'Save & Run'}
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        <div className="col-span-2">
+          <label className={labelCls}>Test Name *</label>
+          <input className={inputCls} placeholder="e.g. Login with valid credentials" value={form.name} onChange={e => set('name', e.target.value)}/>
+        </div>
+        <div className="col-span-2">
+          <label className={labelCls}>Description</label>
+          <input className={inputCls} placeholder="Brief description of what this test covers" value={form.description} onChange={e => set('description', e.target.value)}/>
+        </div>
+        <div>
+          <label className={labelCls}>Base URL</label>
+          <input className={inputCls} placeholder="http://localhost:3000" value={form.baseUrl} onChange={e => set('baseUrl', e.target.value)}/>
+        </div>
+        <div>
+          <label className={labelCls}>Tags (comma-separated)</label>
+          <input className={inputCls} placeholder="e.g. login, smoke, regression" value={form.tags} onChange={e => set('tags', e.target.value)}/>
+        </div>
+        <div className="col-span-2 flex items-center gap-3">
+          <input
+            id="globalSetup"
+            type="checkbox"
+            checked={form.useGlobalSetup}
+            onChange={e => set('useGlobalSetup', e.target.checked)}
+            className="w-4 h-4 accent-indigo-500"
+          />
+          <label htmlFor="globalSetup" className="text-sm text-slate-300 cursor-pointer">
+            Run <strong>Global Setup</strong> before this test (login steps etc.)
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className={labelCls} style={{marginBottom:0}}>
+            Test Steps — one per line
+            <span className="ml-2 text-slate-500 normal-case tracking-normal font-normal">
+              (plain English instructions)
+            </span>
+          </label>
+        </div>
+        {/* Snippet chips — click to insert ##Name at cursor */}
+        {snippets.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2 p-2 bg-slate-800 border border-slate-700 rounded-lg">
+            <span className="text-xs text-slate-500 self-center mr-1">📦 Insert snippet:</span>
+            {snippets.map(s => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => insertSnippet(s.name)}
+                title={s.description || s.name}
+                className="inline-flex items-center gap-1 px-2 py-0.5 bg-indigo-900 hover:bg-indigo-700 border border-indigo-700 rounded text-xs font-mono text-indigo-300 transition-colors"
+              >
+                <span className="text-indigo-500">##</span>{s.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={stepsRef}
+          className={`${inputCls} font-mono text-xs leading-relaxed`}
+          rows={12}
+          placeholder={EXAMPLE_STEPS.join('\n')}
+          value={form.steps}
+          onChange={e => set('steps', e.target.value)}
+        />
+        <p className="text-xs text-slate-600 mt-1.5">
+          Supported: Click, Fill, Navigate, Assert, Check, Wait, Choose… Use <span className="font-mono text-indigo-400">##SnippetName</span> to expand a saved snippet.
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3 pt-2">
+        <button
+          onClick={handleSave}
+          className={`px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors ${isDirty ? 'bg-yellow-600 hover:bg-yellow-500 ring-2 ring-yellow-400' : 'bg-indigo-600 hover:bg-indigo-500'}`}
+        >
+          {isDirty ? '⚠️ ' : ''}{test ? '💾 Save Changes' : '✚ Create Test'}
+        </button>
+        {test && (
+          <button
+            onClick={handleSaveAndRun}
+            disabled={isRunning}
+            className="px-5 py-2 bg-green-600 hover:bg-green-500 disabled:opacity-40 rounded-lg text-sm font-semibold text-white transition-colors"
+          >
+            {isRunning ? 'Running…' : '▶ Save & Run'}
+          </button>
+        )}
+        {isDirty && (
+          <span className="text-xs text-yellow-400 font-medium animate-pulse">● Unsaved changes</span>
+        )}
+      </div>
+
+      {/* Test Data (Data-Driven) */}
+      <TestDataEditor
+        value={form.testData}
+        onChange={v => set('testData', v)}
+        canSave={!!test}
+        onSaveData={async (csv) => {
+          if (!test) return;
+          const updated = await api.put(`/api/tests/${test.id}`, { ...getFormData(), testData: csv });
+          // quietly update local state so grid stays in sync
+          set('testData', updated.testData || csv);
+        }}
+      />
+
+      {/* Quick Reference */}
+      <div className="bg-slate-800 border border-slate-700 rounded-lg p-4">
+        <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">📖 Quick Reference</p>
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs font-mono">
+          {[
+            ['Click Login button', 'Clicks any element'],
+            ['Fill username with admin', 'Types into a field'],
+            ['Type value123 into Password', 'Alternative fill syntax'],
+            ['Select Monthly from Plan', 'Native <select> dropdown'],
+            ['Choose AMRS from Stores', 'Custom dropdown (types to filter)'],
+            ['Pick Option A from #dropdownId', 'Kendo fixed list (no typing)'],
+            ['Navigate to /dashboard', 'Goes to URL'],
+            ['Assert Dashboard is visible', 'Checks visibility'],
+            ['Verify URL contains /home', 'Checks current URL'],
+            ['Assert error contains Invalid', 'Checks text content'],
+            ['Wait 2 seconds', 'Pauses execution'],
+            ['Wait for Success message', 'Waits for element'],
+            ['Hover over Profile menu', 'Hover action'],
+            ['Scroll to bottom', 'Scrolls page'],
+            ['Take screenshot', 'Captures screen'],
+            ['Check Remember me', 'Checks a checkbox'],
+          ].map(([cmd, desc]) => (
+            <div key={cmd} className="flex gap-2">
+              <span className="text-indigo-400 shrink-0">{cmd}</span>
+              <span className="text-slate-600">→ {desc}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Config Editor ────────────────────────────────────────────────────────────
+function ConfigEditor({ config, onSave }) {
+  const [form, setForm] = useState({ baseUrl: '', globalSetup: '' });
+  const [envRows, setEnvRows] = useState([]); // [{key,value,description,enabled,secret}]
+  const [revealed,       setRevealed]      = useState({}); // {rowIndex: bool} — toggles secret visibility
+  const [savedEnv,       setSavedEnv]      = useState(false);
+  const [savedSettings,  setSavedSettings] = useState(false);
+  const [dirtyEnv,       setDirtyEnv]      = useState(false);
+  const [dirtySettings,  setDirtySettings] = useState(false);
+
+  const flash = (setter) => { setter(true); setTimeout(() => setter(false), 2000); };
+
+  useEffect(() => {
+    setForm({
+      baseUrl:     config?.baseUrl     || '',
+      globalSetup: (config?.globalSetup || []).join('\n'),
+    });
+    setEnvRows(config?.environment || []);
+    // Reset dirty flags when config reloads from server
+    setDirtyEnv(false);
+    setDirtySettings(false);
+  }, [config]);
+
+  // Save ONLY environment variables — leaves baseUrl/globalSetup untouched
+  const handleSaveEnv = () => {
+    onSave({ environment: envRows.filter(r => r.key.trim()) });
+    flash(setSavedEnv);
+    setDirtyEnv(false);
+  };
+
+  // Save ONLY base URL + global setup — leaves environment untouched
+  const handleSaveSettings = () => {
+    onSave({
+      baseUrl:     form.baseUrl,
+      globalSetup: form.globalSetup.split('\n').map(s => s.trim()).filter(Boolean),
+    });
+    flash(setSavedSettings);
+    setDirtySettings(false);
+  };
+
+  // Env row mutations — mark dirty
+  const setEnvCell = (i, field, val) => {
+    setEnvRows(rows => rows.map((r, idx) => idx === i ? { ...r, [field]: val } : r));
+    setDirtyEnv(true);
+  };
+  const addEnvRow = () => {
+    setEnvRows(rows => [...rows, { key: '', value: '', description: '', enabled: true, secret: false }]);
+    setDirtyEnv(true);
+  };
+  const delEnvRow = (i) => {
+    setEnvRows(rows => rows.filter((_, idx) => idx !== i));
+    setDirtyEnv(true);
+  };
+
+  const inputCls = "w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500";
+  const labelCls = "block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5";
+  const cellCls  = "bg-slate-700 border-0 text-white text-xs px-2 py-1.5 focus:outline-none focus:bg-slate-600 w-full";
+
+  const activeCount = envRows.filter(r => r.enabled && r.key.trim()).length;
+
+  return (
+    <div className="p-5 flex flex-col gap-6 max-w-3xl">
+      <div>
+        <h2 className="text-lg font-bold text-white mb-1">⚙️ Global Configuration</h2>
+        <p className="text-sm text-slate-400">These settings apply to all tests unless overridden per test.</p>
+      </div>
+
+      {/* ── Environment Variables (Postman-style) ─────────────────────────── */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <div>
+            <label className={labelCls} style={{marginBottom:0}}>
+              🌍 Environment Variables
+            </label>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Reference in any step as <code className="text-indigo-400 bg-slate-800 px-1 rounded">{'{{variableName}}'}</code> — works in test steps, global setup, and snippets.
+              {activeCount > 0 && <span className="ml-2 text-indigo-400">{activeCount} active</span>}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={addEnvRow}
+              className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 text-white text-xs rounded-lg font-semibold">
+              + Add Variable
+            </button>
+            <button onClick={handleSaveEnv}
+              className={`px-3 py-1.5 text-white text-xs rounded-lg font-semibold transition-colors ${dirtyEnv ? 'bg-yellow-600 hover:bg-yellow-500 ring-2 ring-yellow-400' : 'bg-green-700 hover:bg-green-600'}`}>
+              {savedEnv ? '✅ Saved!' : dirtyEnv ? '⚠️ Save Variables' : '💾 Save Variables'}
+            </button>
+            {dirtyEnv && !savedEnv && (
+              <span className="text-xs text-yellow-400 font-medium animate-pulse">● unsaved</span>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-600 overflow-hidden">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-900 text-slate-400">
+                <th className="px-2 py-2 text-left w-8 font-medium border-b border-slate-700">On</th>
+                <th className="px-2 py-2 text-left font-medium border-b border-slate-700 w-36">Variable</th>
+                <th className="px-2 py-2 text-left font-medium border-b border-slate-700">Value</th>
+                <th className="px-2 py-2 text-left font-medium border-b border-slate-700 w-40">Description</th>
+                <th className="px-2 py-2 text-left font-medium border-b border-slate-700 w-12">Secret</th>
+                <th className="border-b border-slate-700 w-8"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {envRows.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="text-center text-slate-600 py-4">
+                    No variables yet — click "+ Add Variable"
+                  </td>
+                </tr>
+              )}
+              {envRows.map((row, i) => (
+                <tr key={i} className={`border-b border-slate-700/60 ${!row.enabled ? 'opacity-40' : ''}`}>
+                  {/* Enabled toggle */}
+                  <td className="px-2 py-1 text-center bg-slate-800">
+                    <input type="checkbox" checked={row.enabled !== false}
+                      onChange={e => setEnvCell(i, 'enabled', e.target.checked)}
+                      className="accent-indigo-500 cursor-pointer"/>
+                  </td>
+                  {/* Key */}
+                  <td className="p-0 border-r border-slate-700">
+                    <input className={`${cellCls} font-mono text-indigo-300`}
+                      placeholder="variableName"
+                      value={row.key}
+                      onChange={e => setEnvCell(i, 'key', e.target.value)}/>
+                  </td>
+                  {/* Value (masked if secret) */}
+                  <td className="p-0 border-r border-slate-700">
+                    <div className="flex items-center">
+                      <input
+                        className={`${cellCls} flex-1`}
+                        type={row.secret && !revealed[i] ? 'password' : 'text'}
+                        placeholder={row.secret ? '••••••••' : 'value'}
+                        value={row.value}
+                        onChange={e => setEnvCell(i, 'value', e.target.value)}/>
+                      {row.secret && (
+                        <button
+                          onClick={() => setRevealed(r => ({...r, [i]: !r[i]}))}
+                          className="px-2 text-slate-500 hover:text-slate-300 shrink-0"
+                          title={revealed[i] ? 'Hide' : 'Reveal'}>
+                          {revealed[i] ? '🙈' : '👁'}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                  {/* Description */}
+                  <td className="p-0 border-r border-slate-700">
+                    <input className={cellCls} placeholder="optional note"
+                      value={row.description || ''}
+                      onChange={e => setEnvCell(i, 'description', e.target.value)}/>
+                  </td>
+                  {/* Secret toggle */}
+                  <td className="px-2 py-1 text-center bg-slate-800 border-r border-slate-700">
+                    <input type="checkbox" checked={row.secret === true}
+                      title="Mask this value in logs"
+                      onChange={e => setEnvCell(i, 'secret', e.target.checked)}
+                      className="accent-amber-500 cursor-pointer"/>
+                  </td>
+                  {/* Delete */}
+                  <td className="px-2 text-center bg-slate-800">
+                    <button onClick={() => delEnvRow(i)}
+                      className="text-slate-600 hover:text-red-400 text-xs">✕</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Example usage hint */}
+        {envRows.some(r => r.key.trim()) && (
+          <div className="mt-2 p-2 bg-slate-900 rounded text-xs text-slate-500">
+            Use in steps:{' '}
+            {envRows.filter(r => r.key.trim() && r.enabled !== false).slice(0,3).map(r => (
+              <code key={r.key} className="text-indigo-400 bg-slate-800 px-1 rounded mx-0.5">
+                {'{{' + r.key + '}}'}
+              </code>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ── Base URL ─────────────────────────────────────────────────────────── */}
+      <div>
+        <label className={labelCls}>Default Base URL</label>
+        <input className={inputCls}
+          value={form.baseUrl}
+          onChange={e => { setForm(f => ({...f, baseUrl: e.target.value})); setDirtySettings(true); }}
+          placeholder="https://your-app-url.com"/>
+        <p className="text-xs text-slate-600 mt-1">The app navigates here before each test. You can also override per-test.</p>
+      </div>
+
+      {/* ── Global Setup Steps ────────────────────────────────────────────────── */}
+      <div>
+        <label className={labelCls}>
+          Global Setup Steps
+          <span className="ml-2 text-slate-500 normal-case tracking-normal font-normal">
+            — run before each test that has "Use Global Setup" enabled
+          </span>
+        </label>
+        <textarea
+          className={`${inputCls} font-mono text-xs leading-relaxed`}
+          rows={10}
+          placeholder={"Fill Email address with {{email}}\nFill Password with {{password}}\nClick Sign in\nWait 2 seconds\nClick Continue if exists\nWait 5 seconds\nAssert URL contains /dashboard"}
+          value={form.globalSetup}
+          onChange={e => { setForm(f => ({...f, globalSetup: e.target.value})); setDirtySettings(true); }}
+        />
+        <p className="text-xs text-slate-600 mt-1">
+          Tip: Reference environment variables here — e.g. <code className="text-indigo-400 bg-slate-800 px-1 rounded">{'Fill Email address with {{email}}'}</code>
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button onClick={handleSaveSettings}
+          className={`self-start px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors ${dirtySettings ? 'bg-yellow-600 hover:bg-yellow-500 ring-2 ring-yellow-400' : 'bg-indigo-600 hover:bg-indigo-500'}`}>
+          {savedSettings ? '✅ Saved!' : dirtySettings ? '⚠️ Save Settings' : '💾 Save Settings'}
+        </button>
+        {dirtySettings && !savedSettings && (
+          <span className="text-xs text-yellow-400 font-medium animate-pulse">● Unsaved changes</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── AI Interactive Fix Panel ─────────────────────────────────────────────────
+// Shown in the Logs tab when a step fails. Asks the user targeted questions to
+// identify what went wrong, generates a corrected step, and resumes the test.
+function InteractiveFixPanel({ fix, onResolve }) {
+  const [selected, setSelected]     = useState(null);  // chosen option object
+  const [customText, setCustomText] = useState('');     // free-text step(s)
+
+  if (!fix) return null;
+  const { rawStep, errorMessage, flow } = fix;
+
+  const handleOption = (opt) => {
+    if (opt.custom || opt.fixedSteps === null) {
+      setSelected({ ...opt, customMode: true });
+      setCustomText(opt.prefill || '');
+    } else {
+      setSelected(opt);
+    }
+  };
+
+  const handleApply = () => {
+    const fixedSteps = selected.customMode
+      ? customText.split('\n').map(s => s.trim()).filter(Boolean)
+      : selected.fixedSteps;
+    onResolve({ action: 'fix', fixedSteps });
+  };
+
+  const boxCls  = 'rounded-lg border p-4 mb-2 text-sm';
+  const btnBase = 'px-4 py-2 rounded-lg text-sm font-semibold cursor-pointer border-0 transition-colors';
+
+  return (
+    <div className="mx-3 mt-3 rounded-xl border-2 border-amber-500 bg-amber-950 text-amber-100 overflow-hidden shrink-0">
+      {/* Header */}
+      <div className="flex items-center gap-2 px-4 py-2 bg-amber-900 border-b border-amber-700">
+        <span className="text-lg">🤖</span>
+        <span className="font-bold text-amber-200">AI Diagnostic — Test Paused</span>
+        <span className="ml-auto text-xs text-amber-400">Step failed · waiting for your input</span>
+      </div>
+
+      <div className="p-4 space-y-3">
+        {/* Failed step + error */}
+        <div className="font-mono text-xs bg-red-950 border border-red-700 rounded-lg px-3 py-2 text-red-300">
+          ❌ {rawStep}
+        </div>
+        <details className="text-xs">
+          <summary className="cursor-pointer text-amber-500 hover:text-amber-300">Error details ▸</summary>
+          <div className="mt-1 font-mono text-red-400 whitespace-pre-wrap break-words pl-2 border-l border-red-800">
+            {errorMessage}
+          </div>
+        </details>
+
+        {/* Diagnosis summary */}
+        <div className="font-semibold text-amber-200">{flow.summary}</div>
+
+        {/* Question */}
+        <div className="text-amber-300">{flow.question}</div>
+
+        {/* Options */}
+        {!selected && (
+          <div className="space-y-2">
+            {flow.options.map((opt, i) => (
+              <button key={i} onClick={() => handleOption(opt)}
+                className="w-full text-left px-3 py-2.5 rounded-lg bg-amber-900 hover:bg-amber-800 border border-amber-700 hover:border-amber-500 transition-colors cursor-pointer"
+              >
+                <div className="font-medium text-amber-100">{opt.label}</div>
+                {opt.preview && (
+                  <div className="mt-1 font-mono text-xs text-green-400 whitespace-pre-wrap">
+                    {opt.preview.split('\n').map((l, j) => <div key={j}>→ {l}</div>)}
+                  </div>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Confirmation / custom input */}
+        {selected && (
+          <div className="space-y-3">
+            {selected.customMode ? (
+              <div>
+                <div className="text-xs font-semibold text-amber-300 mb-1">
+                  Type your replacement step(s) — one per line:
+                </div>
+                <textarea
+                  value={customText}
+                  onChange={e => setCustomText(e.target.value)}
+                  rows={3}
+                  className="w-full font-mono text-xs bg-slate-900 border border-amber-600 rounded-lg px-3 py-2 text-green-300 focus:outline-none focus:border-amber-400"
+                  placeholder="One step per line..."
+                  autoFocus
+                />
+              </div>
+            ) : (
+              <div>
+                <div className="text-xs font-semibold text-amber-300 mb-1">Suggested replacement:</div>
+                {selected.fixedSteps.map((s, i) => (
+                  <div key={i} className="font-mono text-xs bg-green-950 border border-green-700 rounded px-3 py-1.5 mb-1 text-green-300">
+                    ✅ {s}
+                  </div>
+                ))}
+                <div className="text-xs text-amber-600 mt-1">
+                  The original step will be commented in the editor for reference.
+                </div>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button onClick={handleApply}
+                className={`${btnBase} bg-green-700 hover:bg-green-600 text-white`}>
+                ✅ Apply &amp; Continue
+              </button>
+              <button onClick={() => setSelected(null)}
+                className={`${btnBase} bg-amber-800 hover:bg-amber-700 text-amber-100`}>
+                ← Back
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Always-visible action row */}
+        {!selected && (
+          <div className="flex gap-2 pt-1 border-t border-amber-800">
+            <button onClick={() => onResolve({ action: 'skip' })}
+              className={`${btnBase} bg-slate-700 hover:bg-slate-600 text-slate-200`}>
+              ⏭️ Skip this step
+            </button>
+            <button onClick={() => onResolve({ action: 'abort' })}
+              className={`${btnBase} bg-red-900 hover:bg-red-800 text-red-200`}>
+              🛑 Abort test
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Log Panel ────────────────────────────────────────────────────────────────
+function LogPanel({ logs, activeTestId, tests }) {
+  const bottomRef = useRef(null);
+  const [filter, setFilter] = useState('all'); // all | testId
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [logs]);
+
+  const filtered = filter === 'all' ? logs : logs.filter(l => l.testId === filter);
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center gap-3 px-4 py-2 bg-slate-800 border-b border-slate-700">
+        <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">📋 Execution Logs</span>
+        <select
+          value={filter}
+          onChange={e => setFilter(e.target.value)}
+          className="ml-auto bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white"
+        >
+          <option value="all">All Tests</option>
+          {tests.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <button onClick={() => window.clearLogs && window.clearLogs()} className="text-xs text-slate-500 hover:text-red-400 px-2 py-1 rounded hover:bg-slate-700">Clear</button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-0.5">
+        {filtered.length === 0 ? (
+          <div className="text-slate-600 text-center py-12">No logs yet. Run a test to see execution output.</div>
+        ) : (
+          filtered.map((log, i) => (
+            <div key={i} className={`log-entry px-3 py-1 rounded-sm log-${log.status}`}>
+              <span className="text-slate-600">{new Date(log.timestamp).toLocaleTimeString()} </span>
+              <span className={
+                log.status === 'success' ? 'text-green-400' :
+                log.status === 'error'   ? 'text-red-400'   :
+                log.status === 'warning' ? 'text-amber-400' :
+                log.status === 'running' ? 'text-indigo-300' :
+                'text-slate-300'
+              }>{log.message}</span>
+            </div>
+          ))
+        )}
+        <div ref={bottomRef}/>
+      </div>
+    </div>
+  );
+}
+
+// ─── Reports Panel ────────────────────────────────────────────────────────────
+function ReportsPanel() {
+  const [reports, setReports] = useState([]);
+  const [selected, setSelected] = useState(null);
+
+  useEffect(() => {
+    api.get('/api/reports').then(setReports).catch(() => {});
+  }, []);
+
+  const refresh = () => api.get('/api/reports').then(setReports);
+
+  return (
+    <div className="flex h-full">
+      <div className="w-72 border-r border-slate-700 flex flex-col">
+        <div className="flex items-center justify-between px-4 py-2 border-b border-slate-700">
+          <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">📊 Reports</span>
+          <button onClick={refresh} className="text-xs text-slate-500 hover:text-indigo-400">↻ Refresh</button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-2">
+          {reports.length === 0 ? (
+            <p className="text-xs text-slate-600 text-center py-8">No reports yet</p>
+          ) : reports.map((r, i) => (
+            <div
+              key={i}
+              onClick={() => setSelected(r)}
+              className={`p-3 rounded-lg mb-1.5 cursor-pointer border transition-all ${
+                selected === r ? 'border-indigo-500 bg-indigo-950' : 'border-slate-700 bg-slate-800 hover:border-slate-600'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <span>{r.passed ? '✅' : '❌'}</span>
+                <span className="text-sm font-medium truncate">{r.name}</span>
+              </div>
+              <div className="flex gap-3 mt-1 text-xs text-slate-500">
+                <span>{r.duration}ms</span>
+                <span>{new Date(r.endTime).toLocaleString()}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-5">
+        {!selected ? (
+          <div className="text-slate-600 text-center py-16">Select a report to view details</div>
+        ) : (
+          <div className="max-w-2xl">
+            <div className="flex items-center gap-3 mb-4">
+              <span className="text-2xl">{selected.passed ? '✅' : '❌'}</span>
+              <div>
+                <h3 className="text-lg font-bold text-white">{selected.name}</h3>
+                <p className="text-sm text-slate-400">{new Date(selected.endTime).toLocaleString()} · {selected.duration}ms</p>
+              </div>
+            </div>
+
+            {selected.error && (
+              <div className="bg-red-950 border border-red-800 rounded-lg p-3 mb-4">
+                <p className="text-xs font-semibold text-red-400 mb-1">ERROR</p>
+                <p className="text-sm text-red-300 font-mono">{selected.error}</p>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {selected.steps.map((s, i) => (
+                <div key={i} className={`flex items-start gap-3 p-3 rounded-lg border ${
+                  s.success ? 'border-green-900 bg-green-950' : 'border-red-900 bg-red-950'
+                }`}>
+                  <span className="mt-0.5">{s.success ? '✅' : '❌'}</span>
+                  <div>
+                    <p className="text-sm text-white">{s.step}</p>
+                    {s.error && <p className="text-xs text-red-400 mt-1 font-mono">{s.error}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App() {
+  const [tests,           setTests]          = useState([]);
+  const [config,          setConfig]         = useState({ baseUrl: '', globalSetup: [] });
+  const [selectedId,      setSelectedId]     = useState(null);
+  const [activeTab,       setActiveTab]      = useState('editor'); // editor | logs | reports | config
+  const editorDirtyRef = useRef(false); // tracks unsaved changes in TestEditor
+  const [logs,            setLogs]           = useState([]);
+  const [isRunning,       setIsRunning]      = useState(false);
+  const [runningTestId,   setRunningTestId]  = useState(null);
+  const [connected,       setConnected]      = useState(false);
+  const [showNewForm,     setShowNewForm]    = useState(false);
+  const [toast,           setToast]          = useState(null);
+  const [interactiveFix,  setInteractiveFix] = useState(null); // AI diagnostic payload
+  const [iterResults,     setIterResults]    = useState([]);   // per-row data-driven results
+
+  const selectedTest = tests.find(t => t.id === selectedId) || null;
+
+  // Socket.io
+  useEffect(() => {
+    const socket = window._socket = io();
+
+    socket.on('connect',    () => setConnected(true));
+    socket.on('disconnect', () => setConnected(false));
+
+    socket.on('test-start', ({ testId }) => {
+      setIsRunning(true);
+      setRunningTestId(testId);
+      setActiveTab('logs');
+      setIterResults([]); // clear previous data-driven results
+      setTests(prev => prev.map(t => t.id === testId ? { ...t, status: 'running' } : t));
+    });
+
+    socket.on('iteration-complete', (data) => {
+      // Replace an existing row result if it's a retry (same iteration number)
+      setIterResults(prev => {
+        const idx = prev.findIndex(r => r.iteration === data.iteration);
+        if (idx !== -1) {
+          const updated = [...prev];
+          updated[idx] = data;
+          return updated;
+        }
+        return [...prev, data];
+      });
+    });
+
+    socket.on('test-log', (log) => {
+      setLogs(prev => [...prev.slice(-500), log]);
+    });
+
+    socket.on('test-complete', ({ testId, passed, duration }) => {
+      setIsRunning(false);
+      setRunningTestId(null);
+      setTests(prev => prev.map(t => t.id === testId ? {
+        ...t,
+        status: passed ? 'passed' : 'failed',
+        lastResult: { passed, duration }
+      } : t));
+      showToast(passed ? `✅ Test passed (${duration}ms)` : `❌ Test failed`);
+    });
+
+    socket.on('all-tests-complete', ({ tests: updatedTests }) => {
+      setIsRunning(false);
+      setRunningTestId(null);
+      setTests(updatedTests);
+      showToast('All tests complete');
+    });
+
+    socket.on('test-error', ({ testId, error }) => {
+      setIsRunning(false);
+      setRunningTestId(null);
+      setTests(prev => prev.map(t => t.id === testId ? { ...t, status: 'failed' } : t));
+      showToast(`❌ Error: ${error}`);
+    });
+
+    // AI diagnostic: a step failed and the test is paused waiting for user input
+    socket.on('step-failed-interactive', (payload) => {
+      setActiveTab('logs');       // switch to Logs tab so user sees the panel
+      setInteractiveFix(payload); // show the InteractiveFixPanel
+    });
+
+    // Test runner patched tests.json with the corrected step — reload to reflect in editor
+    socket.on('test-steps-patched', ({ testId }) => {
+      api.get('/api/tests').then(setTests).catch(() => {});
+    });
+
+    return () => socket.disconnect();
+  }, []);
+
+  // Clear logs hook
+  window.clearLogs = () => setLogs([]);
+
+  // Load initial data
+  useEffect(() => {
+    api.get('/api/tests').then(setTests).catch(() => {});
+    api.get('/api/config').then(setConfig).catch(() => {});
+  }, []);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  // isNew is passed explicitly as an argument to avoid stale closure on showNewForm
+  const handleSaveTest = async (isNew, data) => {
+    try {
+      if (!data.name || !data.name.trim()) {
+        showToast('⚠️ Test name is required'); return;
+      }
+      if (isNew) {
+        const created = await api.post('/api/tests', data);
+        if (!created || !created.id) throw new Error('Server returned invalid response');
+        setTests(prev => [...prev, created]);
+        setSelectedId(created.id);
+        setShowNewForm(false);
+        showToast('✅ Test created!');
+      } else if (selectedId) {
+        const updated = await api.put(`/api/tests/${selectedId}`, data);
+        setTests(prev => prev.map(t => t.id === selectedId ? updated : t));
+        showToast('💾 Test saved!');
+      }
+    } catch (err) {
+      console.error('Save error:', err);
+      showToast('❌ Save failed: ' + err.message);
+    }
+  };
+
+  // Guard against losing unsaved TestEditor changes when switching tests
+  const handleSelectTest = (id) => {
+    if (editorDirtyRef.current && selectedId !== id) {
+      if (!window.confirm('You have unsaved changes in the editor. Discard them and switch test?')) return;
+    }
+    setSelectedId(id);
+    setShowNewForm(false);
+    setActiveTab('editor');
+  };
+
+  const handleNewTest = () => {
+    if (editorDirtyRef.current) {
+      if (!window.confirm('You have unsaved changes in the editor. Discard them?')) return;
+    }
+    setShowNewForm(true);
+    setSelectedId(null);
+    setActiveTab('editor');
+  };
+
+  const handleDeleteTest = async (id) => {
+    await api.delete(`/api/tests/${id}`);
+    setTests(prev => prev.filter(t => t.id !== id));
+    if (selectedId === id) { setSelectedId(null); setShowNewForm(false); }
+    showToast('🗑️ Test deleted');
+  };
+
+  const handleRunTest = async (id) => {
+    try {
+      setSelectedId(id);
+      setActiveTab('logs');
+      await api.post(`/api/tests/${id}/run`, {});
+    } catch (err) {
+      showToast('❌ Run failed: ' + err.message);
+    }
+  };
+
+  const handleRunAll = async () => {
+    if (tests.length === 0) return;
+    setActiveTab('logs');
+    await api.post('/api/run-all', {});
+  };
+
+  const handleAbort = async () => {
+    if (!isRunning) return;
+    // If there is an active AI diagnostic panel, resolve it as abort first
+    if (interactiveFix) {
+      window._socket.emit('user-fix-response', { testId: interactiveFix.testId, action: 'abort' });
+      setInteractiveFix(null);
+    }
+    // Tell the server to set the abort flag (works for single test or run-all)
+    if (runningTestId) {
+      await api.post(`/api/tests/${runningTestId}/abort`, {});
+    } else {
+      await api.post('/api/abort-all', {});
+    }
+    showToast('🛑 Abort signal sent');
+  };
+
+  const handleClearLogs = () => {
+    setLogs([]);
+    showToast('🗑️ Logs cleared');
+  };
+
+  const handleSaveConfig = async (data) => {
+    const saved = await api.put('/api/config', data);
+    setConfig(saved);
+    showToast('⚙️ Config saved');
+  };
+
+  const tabBtn = (id, label) => (
+    <button
+      key={id}
+      onClick={() => setActiveTab(id)}
+      className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${
+        activeTab === id
+          ? 'border-indigo-400 text-indigo-400'
+          : 'border-transparent text-slate-400 hover:text-white'
+      }`}
+    >{label}</button>
+  );
+
+  return (
+    <div className="flex flex-col h-screen overflow-hidden">
+      {/* Stats Bar */}
+      <StatsBar tests={tests}/>
+
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-4 right-4 z-50 bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Main Layout */}
+      <div className="flex flex-1 overflow-hidden">
+
+        {/* ── Left Sidebar ── */}
+        <div className="w-72 bg-slate-900 border-r border-slate-700 flex flex-col shrink-0">
+          <div className="flex flex-col gap-2 p-3 border-b border-slate-700">
+            <button
+              onClick={handleNewTest}
+              className="w-full flex items-center justify-center gap-1.5 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-semibold text-white transition-colors"
+            >
+              ✚ New Test
+            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleRunAll}
+                disabled={isRunning || tests.length === 0}
+                title="Run all tests"
+                className="flex-1 flex items-center justify-center gap-1 py-2 bg-green-700 hover:bg-green-600 disabled:opacity-40 rounded-lg text-sm font-semibold text-white transition-colors"
+              >
+                {isRunning
+                  ? <><span className="spin inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full"/><span>Running</span></>
+                  : '▶ Run'}
+              </button>
+              <button
+                onClick={handleAbort}
+                disabled={!isRunning}
+                title="Stop running test"
+                className="flex items-center justify-center px-3 py-2 bg-red-700 hover:bg-red-600 disabled:opacity-40 rounded-lg text-sm font-bold text-white transition-colors"
+              >
+                ■
+              </button>
+              <button
+                onClick={handleClearLogs}
+                title="Clear logs"
+                className="flex items-center justify-center px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm text-white transition-colors"
+              >
+                🗑
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2">
+            {tests.length === 0 ? (
+              <div className="text-center py-12 text-slate-600 text-sm">
+                <p className="text-3xl mb-3">🧪</p>
+                <p>No tests yet.</p>
+                <p className="text-xs mt-1">Click "New Test" to start.</p>
+              </div>
+            ) : (
+              tests.map(test => (
+                <TestCard
+                  key={test.id}
+                  test={test}
+                  selected={selectedId === test.id && !showNewForm}
+                  onClick={() => handleSelectTest(test.id)}
+                  onRun={handleRunTest}
+                  onDelete={handleDeleteTest}
+                  isRunning={isRunning}
+                />
+              ))
+            )}
+          </div>
+
+          {/* Connection status */}
+          <div className="px-3 py-2 border-t border-slate-700 flex items-center gap-2 text-xs text-slate-500">
+            <span className={`w-2 h-2 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'}`}/>
+            {connected ? 'Connected' : 'Disconnected'}
+          </div>
+        </div>
+
+        {/* ── Right Panel ── */}
+        <div className="flex-1 flex flex-col overflow-hidden bg-slate-900">
+          {/* Tab Bar */}
+          <div className="flex items-center border-b border-slate-700 bg-slate-800 px-4">
+            {tabBtn('editor',   '📝 Editor')}
+            {tabBtn('logs',     `📋 Logs${logs.length > 0 ? ` (${logs.length})` : ''}`)}
+            {tabBtn('snippets', '📦 Snippets')}
+            {tabBtn('reports',  '📊 Reports')}
+            {tabBtn('config',   '⚙️ Config')}
+          </div>
+
+          {/* Tab Content */}
+          <div className="flex-1 overflow-y-auto">
+            {activeTab === 'editor' && (
+              <TestEditor
+                test={showNewForm ? null : selectedTest}
+                isNew={showNewForm}
+                config={config}
+                onSave={(data) => handleSaveTest(showNewForm, data)}
+                onRun={handleRunTest}
+                isRunning={isRunning && runningTestId === selectedId}
+                onDirtyChange={(dirty) => { editorDirtyRef.current = dirty; }}
+              />
+            )}
+            {activeTab === 'logs' && (
+              <div className="h-full flex flex-col overflow-hidden">
+                {/* Live per-row results grid — only shown for data-driven tests */}
+                <IterationResultsGrid results={iterResults} isRunning={isRunning} />
+                {/* AI Fix Panel — only visible when a step is paused for diagnosis */}
+                <InteractiveFixPanel
+                  fix={interactiveFix}
+                  onResolve={(response) => {
+                    window._socket.emit('user-fix-response', {
+                      testId: interactiveFix.testId,
+                      ...response,
+                    });
+                    setInteractiveFix(null);
+                  }}
+                />
+                <div className="flex-1 overflow-hidden">
+                  <LogPanel logs={logs} activeTestId={runningTestId} tests={tests}/>
+                </div>
+              </div>
+            )}
+            {activeTab === 'snippets' && <SnippetsPanel/>}
+            {activeTab === 'reports' && <ReportsPanel/>}
+            {activeTab === 'config' && <ConfigEditor config={config} onSave={handleSaveConfig}/>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>

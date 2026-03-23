@@ -1,0 +1,17 @@
+{
+  "name": "web-test-automation",
+  "version": "1.0.0",
+  "description": "AI-driven natural language test automation framework for any web application",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "setup": "npx playwright install chromium",
+    "postinstall": "npx playwright install chromium --with-deps"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "playwright": "^1.41.0",
+    "socket.io": "^4.7.5",
+    "xlsx": "^0.18.5"
+  }
+}

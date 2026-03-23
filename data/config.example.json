@@ -1,0 +1,16 @@
+{
+  "baseUrl": "http://localhost:3000",
+  "globalSetup": [
+    "Navigate to {{baseUrl}}",
+    "Fill Email address with {{email}}",
+    "Fill Password with {{password}}",
+    "Click Sign in",
+    "Wait 3 seconds",
+    "Assert URL contains /dashboard"
+  ],
+  "environment": [
+    { "key": "email",    "value": "", "description": "Login email address", "enabled": true,  "secret": false },
+    { "key": "password", "value": "", "description": "Login password",       "enabled": true,  "secret": true  },
+    { "key": "baseUrl",  "value": "", "description": "Override base URL",    "enabled": false, "secret": false }
+  ]
+}
